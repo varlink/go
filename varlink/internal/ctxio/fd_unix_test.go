@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"syscall"
 	"testing"
@@ -376,24 +377,51 @@ func TestFDFramingCoalescedSplit(t *testing.T) {
 }
 
 func TestFDContextCancel(t *testing.T) {
-	client, server := makeUnixPair(t)
-	defer client.Close()
-	defer server.Close()
+	// Don't write anything; the read blocks until the context is cancelled.
+	//
+	// GOMAXPROCS(1) makes that cancel take the path that hangs on an
+	// unfixed ReadBytesWithFDs. The read is the only runnable goroutine
+	// while this one sleeps, so it is blocked in ReadMsgUnix before
+	// cancel. AfterFunc then unblocks it with SetReadDeadline. ReadMsgUnix
+	// returns n == -1 for that (recvmsg's error count), and the old
+	// n == 0 checks spun forever. A normal `go test` often misses this,
+	// because with more Ps the deadline can already be in the past when
+	// ReadMsgUnix starts, and that early path returns n == 0.
+	//
+	// Each attempt is bounded so a regression fails this test instead of
+	// hanging the suite.
+	prev := runtime.GOMAXPROCS(1)
+	t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
 
-	ctx, cancel := context.WithCancel(context.Background())
-	// Don't write anything; the read should block until context is cancelled.
+	const attempts = 8
+	for i := 0; i < attempts; i++ {
+		client, server := makeUnixPair(t)
 
-	done := make(chan error, 1)
-	go func() {
-		_, _, err := server.ReadBytesWithFDs(ctx, 0)
-		done <- err
-	}()
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := server.ReadBytesWithFDs(ctx, 0)
+			done <- err
+		}()
 
-	cancel()
+		time.Sleep(time.Millisecond)
+		cancel()
 
-	err := <-done
-	if !errors.Is(err, context.Canceled) {
-		t.Errorf("expected context.Canceled, got %v", err)
+		var err error
+		select {
+		case err = <-done:
+		case <-time.After(time.Second):
+			cancel()
+			client.Close()
+			server.Close()
+			t.Fatalf("attempt %d: ReadBytesWithFDs did not return after cancel", i)
+		}
+		cancel()
+		client.Close()
+		server.Close()
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("attempt %d: expected context.Canceled, got %v", i, err)
+		}
 	}
 }
 

@@ -155,6 +155,16 @@ func (c *Conn) ReadBytesWithFDs(ctx context.Context, delim byte) ([]byte, []*os.
 		})
 
 		n, oobn, flags, _, err := c.unixConn.ReadMsgUnix(p, oob)
+		// recvmsg(2) returns -1 on error, and poll.FD.ReadMsg passes that
+		// count through (the "should n and oobn be set to 0" TODO in Go's
+		// internal/poll/fd_unix.go). A read unblocked by the deadline above
+		// therefore returns n == -1 with an error, on Go 1.27 and on older
+		// releases. poll.FD.Read zeros the count; ReadMsg does not. A
+		// negative count means no payload arrived, and both n == 0 checks
+		// below would miss it, so this loop would never return.
+		if n < 0 {
+			n = 0
+		}
 
 		if !ioInterrupted() {
 			<-done
