@@ -15,12 +15,12 @@ const readChunk = 8192
 // fdBatch associates a set of received *os.File values with an offset in readBuf
 // of the recvmsg that delivered them. Used by ReadBytesWithFDs on unix.
 //
-// startOffset is the position of the LAST byte appended to readBuf by the recvmsg
-// that carried these fds; see ReadBytesWithFDs for why the last byte (not the
-// first) is the reliable anchor. A message occupying readBuf[0:msgEnd] owns all
-// batches whose startOffset < msgEnd (their anchor byte fell within that message).
+// startOffset is the position of a byte that belongs to the message these fds were
+// sent with; fdAnchor picks it, since the reliable byte differs between kernels. A
+// message occupying readBuf[0:msgEnd] owns all batches whose startOffset < msgEnd
+// (their anchor byte fell within that message).
 type fdBatch struct {
-	startOffset int // position in readBuf of the last byte from this recvmsg
+	startOffset int // position in readBuf of the anchor byte from this recvmsg
 	files       []*os.File
 }
 
