@@ -45,6 +45,7 @@ type Service struct {
 	names        []string
 	descriptions map[string]string
 	running      bool
+	shutdown     bool // Shutdown closed listener
 	listener     net.Listener
 	conncounter  int64
 	mutex        sync.Mutex
@@ -144,13 +145,28 @@ func closeFDs(fds []*os.File) {
 
 // Shutdown shuts down the listener of a running service.
 func (s *Service) Shutdown() error {
-	s.running = false
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
+	s.running = false
 	if s.listener == nil {
 		return nil
 	}
+	s.shutdown = true
 	return s.listener.Close()
+}
+
+func (s *Service) isRunning() bool {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	return s.running
+}
+
+// isShutdown reports whether Shutdown closed the current listener. The accept
+// loops check it rather than running, which they may set after Shutdown ran.
+func (s *Service) isShutdown() bool {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	return s.shutdown
 }
 
 func (s *Service) handleConnection(ctx context.Context, conn net.Conn, wg *sync.WaitGroup) {
@@ -272,6 +288,7 @@ func (s *Service) setListener(ctx context.Context) error {
 
 	s.mutex.Lock()
 	s.listener = l
+	s.shutdown = false
 	s.mutex.Unlock()
 
 	return nil
@@ -323,9 +340,12 @@ func (s *Service) Listen(ctx context.Context, address string, timeout time.Durat
 	l := s.listener
 	s.mutex.Unlock()
 
-	for s.running {
+	for s.isRunning() {
 		if timeout != 0 {
 			if err := s.refreshTimeout(timeout); err != nil {
+				if s.isShutdown() {
+					return nil
+				}
 				return err
 			}
 		}
@@ -340,7 +360,7 @@ func (s *Service) Listen(ctx context.Context, address string, timeout time.Durat
 				s.mutex.Unlock()
 				continue
 			}
-			if !s.running {
+			if s.isShutdown() {
 				return nil
 			}
 			return err
@@ -372,9 +392,12 @@ func (s *Service) DoListen(ctx context.Context, timeout time.Duration) error {
 	s.running = true
 	s.mutex.Unlock()
 
-	for s.running {
+	for s.isRunning() {
 		if timeout != 0 {
 			if err := s.refreshTimeout(timeout); err != nil {
+				if s.isShutdown() {
+					return nil
+				}
 				return err
 			}
 		}
@@ -389,7 +412,7 @@ func (s *Service) DoListen(ctx context.Context, timeout time.Duration) error {
 				s.mutex.Unlock()
 				continue
 			}
-			if !s.running {
+			if s.isShutdown() {
 				return nil
 			}
 			return err
@@ -411,7 +434,7 @@ func (s *Service) RegisterInterface(iface dispatcher) error {
 		return fmt.Errorf("interface '%s' already registered", name)
 	}
 
-	if s.running {
+	if s.isRunning() {
 		return fmt.Errorf("service is already running")
 	}
 	s.interfaces[name] = iface
