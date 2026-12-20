@@ -169,11 +169,24 @@ type varlinkIface interface {
 	VarlinkGetDescription() string
 }
 
+// shortTempDir returns a temporary directory for unix sockets. t.TempDir puts the
+// test name in the path, which can then exceed the size of sun_path (104 bytes on
+// macOS).
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}
+
 // fdTestHelper creates a Service + listener on a unix socket, starts it in the
 // background, and returns a client Connection along with a cancel func.
 func fdTestHelper(t *testing.T, iface varlinkIface) (*varlink.Connection, func()) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := shortTempDir(t)
 	addr := "unix:" + filepath.Join(dir, "test.sock")
 
 	svc, err := varlink.NewService("Test", "FD Test", "1", "http://example.com")

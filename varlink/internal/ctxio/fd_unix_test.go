@@ -51,10 +51,23 @@ func assertFDContent(t *testing.T, f *os.File, want string) {
 	}
 }
 
+// shortTempDir returns a temporary directory for unix sockets. t.TempDir puts the
+// test name in the path, which can then exceed the size of sun_path (104 bytes on
+// macOS).
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}
+
 // makeUnixPair creates a connected pair of *ctxio.Conn backed by unix sockets.
 func makeUnixPair(t *testing.T) (client, server *ctxio.Conn) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := shortTempDir(t)
 	addr := filepath.Join(dir, "test.sock")
 
 	ln, err := net.Listen("unix", addr)
