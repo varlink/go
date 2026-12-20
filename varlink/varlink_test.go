@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/varlink/go/varlink/idl"
 )
 
 func expect(t *testing.T, expected string, returned string) {
@@ -151,7 +153,7 @@ func TestService(t *testing.T) {
 		if err := service.HandleMessage(context.Background(), wf, msg); err != nil {
 			t.Fatalf("HandleMessage returned error: %v", err)
 		}
-		expect(t, `{"parameters":{"description":"# The Varlink Service Interface is provided by every varlink service. It\n# describes the service and the interfaces it implements.\ninterface org.varlink.service\n\n# Get a list of all the interfaces a service provides and information\n# about the implementation.\nmethod GetInfo() -\u003e (\n  vendor: string,\n  product: string,\n  version: string,\n  url: string,\n  interfaces: []string\n)\n\n# Get the description of an interface that is implemented by this service.\nmethod GetInterfaceDescription(interface: string) -\u003e (description: string)\n\n# The requested interface was not found.\nerror InterfaceNotFound (interface: string)\n\n# The requested method was not found\nerror MethodNotFound (method: string)\n\n# The interface defines the requested method, but the service does not\n# implement it.\nerror MethodNotImplemented (method: string)\n\n# One of the passed parameters is invalid.\nerror InvalidParameter (parameter: string)"}}`+"\000",
+		expect(t, `{"parameters":{"description":"# The Varlink Service Interface is provided by every varlink service. It\n# describes the service and the interfaces it implements.\ninterface org.varlink.service\n\n# Get a list of all the interfaces a service provides and information\n# about the implementation.\nmethod GetInfo() -\u003e (\n  vendor: string,\n  product: string,\n  version: string,\n  url: string,\n  interfaces: []string\n)\n\n# Get the description of an interface that is implemented by this service.\nmethod GetInterfaceDescription(interface: string) -\u003e (description: string)\n\n# The requested interface was not found.\nerror InterfaceNotFound (interface: string)\n\n# The requested method was not found\nerror MethodNotFound (method: string)\n\n# The interface defines the requested method, but the service does not\n# implement it.\nerror MethodNotImplemented (method: string)\n\n# One of the passed parameters is invalid.\nerror InvalidParameter (parameter: string)\n\n# Client is denied access\nerror PermissionDenied ()\n\n# Method is expected to be called with 'more' set to true, but wasn't\nerror ExpectedMore ()\n\n# Method is expected to be called with 'upgrade' set to true, but wasn't\nerror ExpectedUpgrade ()"}}`+"\000",
 			string(written))
 	})
 
@@ -168,6 +170,34 @@ func TestService(t *testing.T) {
 		expect(t, `{"parameters":{"vendor":"Varlink","product":"Varlink Test","version":"1","url":"https://github.com/varlink/go/varlink","interfaces":["org.varlink.service"]}}`+"\000",
 			string(written))
 	})
+}
+
+func TestServiceDescriptionErrors(t *testing.T) {
+	midl, err := idl.New(orgvarlinkserviceNew().VarlinkGetDescription())
+	if err != nil {
+		t.Fatalf("Couldn't parse the org.varlink.service description: %v", err)
+	}
+
+	errs := make(map[string]*idl.Error)
+	for _, e := range midl.Errors {
+		errs[e.Name] = e
+	}
+
+	for _, name := range []string{"PermissionDenied", "ExpectedMore", "ExpectedUpgrade"} {
+		t.Run(name, func(t *testing.T) {
+			e, ok := errs[name]
+			if !ok {
+				t.Fatal("error is missing from the description")
+			}
+			// The parser accepts an error without a type, and leaves Type nil.
+			if e.Type == nil {
+				t.Fatal("error has no type")
+			}
+			if e.Type.Kind != idl.TypeStruct || len(e.Type.Fields) != 0 {
+				t.Fatalf("expected an empty struct, got %+v", e.Type)
+			}
+		})
+	}
 }
 
 type VarlinkInterface struct{}
@@ -196,6 +226,15 @@ func (s *VarlinkInterface) VarlinkDispatch(ctx context.Context, call Call, metho
 
 	case "PingError":
 		return call.ReplyError(ctx, "org.example.test.PingError", nil)
+
+	case "PermissionDenied":
+		return call.ReplyPermissionDenied(ctx)
+
+	case "ExpectedMore":
+		return call.ReplyExpectedMore(ctx)
+
+	case "ExpectedUpgrade":
+		return call.ReplyExpectedUpgrade(ctx)
 	}
 
 	call.Continues = true
@@ -264,6 +303,23 @@ func TestMoreService(t *testing.T) {
 		expect(t, `{"error":"org.example.test.PingError"}`+"\000",
 			string(written))
 	})
+
+	for _, name := range []string{"PermissionDenied", "ExpectedMore", "ExpectedUpgrade"} {
+		t.Run(name, func(t *testing.T) {
+			var written []byte
+			wf := readWriterContextFunc(func(ctx context.Context, in []byte) (int, error) {
+				written = append(written, in...)
+				return len(in), nil
+			})
+			msg := []byte(`{"method":"org.example.test.` + name + `"}`)
+			if err := service.HandleMessage(context.Background(), wf, msg); err != nil {
+				t.Fatalf("HandleMessage returned error: %v", err)
+			}
+			expect(t, `{"parameters":{},"error":"org.varlink.service.`+name+`"}`+"\000",
+				string(written))
+		})
+	}
+
 	t.Run("MoreTest", func(t *testing.T) {
 		var written []byte
 		wf := readWriterContextFunc(func(ctx context.Context, in []byte) (int, error) {

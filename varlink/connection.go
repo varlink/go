@@ -79,6 +79,12 @@ func (e *Error) DispatchError() error {
 			}
 		}
 		return &param
+	case "org.varlink.service.PermissionDenied":
+		return &PermissionDenied{}
+	case "org.varlink.service.ExpectedMore":
+		return &ExpectedMore{}
+	case "org.varlink.service.ExpectedUpgrade":
+		return &ExpectedUpgrade{}
 	}
 	return e
 }
