@@ -108,17 +108,12 @@ func (c *Conn) WriteWithFDs(ctx context.Context, buf []byte, fds []*os.File) (in
 // data). It shares Conn.readBuf with ReadBytes, so the two read paths can be
 // interleaved on one connection without losing buffered bytes.
 //
-// FD→message association: fds that arrive on a recvmsg belong to the message that
-// contains the LAST BYTE of that recvmsg's payload. The sender emits each message
-// as a single sendmsg with the fds attached (matching the zlink wire spec), and
-// the kernel ends its stream-receive loop as soon as it attaches an skb's fds, so
-// the fd-bearing recvmsg's bytes end inside that message. Each fdBatch records the
-// startOffset = position in readBuf of that last byte. When popping a message at
+// FD→message association: the sender emits each message as a single sendmsg with
+// the fds attached (matching the zlink wire spec), but one recvmsg can return the
+// bytes of several messages. Which of them owns the fds depends on the kernel; see
+// fdAnchor. Each fdBatch records the startOffset = position in readBuf of a byte
+// that is known to belong to the owning message. When popping a message at
 // [0, idx+1), all batches whose startOffset < idx+1 belong to that message.
-//
-// Keying on the first byte instead would be unsound: the kernel can coalesce a
-// preceding fd-less message in front of the fd-bearing one in a single recvmsg,
-// placing the first byte in the earlier message and misattributing the fds to it.
 //
 // Ownership: returned *os.File values are fresh dups owned by the caller, who must
 // Close them. If the service handler does not claim them, the service closes them.
@@ -135,7 +130,7 @@ func (c *Conn) ReadBytesWithFDs(ctx context.Context, delim byte) ([]byte, []*os.
 			copy(msg, c.readBuf[:idx+1])
 			c.readBuf = c.readBuf[idx+1:]
 
-			// Pop all batches whose startOffset < idx+1: their first bytes fell
+			// Pop all batches whose startOffset < idx+1: their anchor bytes fell
 			// within this message, so this message owns their fds.
 			files := c.popFDBatchesForMessage(idx + 1)
 			// Adjust startOffsets of remaining batches.
@@ -191,14 +186,8 @@ func (c *Conn) ReadBytesWithFDs(ctx context.Context, delim byte) ([]byte, []*os.
 			return nil, nil, errors.New("ctxio: ancillary data truncated (MSG_CTRUNC); too many fds")
 		}
 
-		// Parse any SCM_RIGHTS messages and enqueue them, keyed to the LAST byte
-		// of this recvmsg's payload. The kernel ends its stream-receive loop as
-		// soon as it attaches an skb's fds, so an fd-bearing recvmsg's bytes end
-		// at this last byte; per the wire spec each message is a single sendmsg,
-		// so the fds belong to the message containing that byte. Keying on the
-		// first byte would be unsound: the kernel can coalesce a preceding
-		// fd-less message in front of the fd-bearing one, putting the recvmsg's
-		// first byte in the earlier message and stealing its fds.
+		// Parse any SCM_RIGHTS messages and enqueue them, keyed to the byte of
+		// this recvmsg's payload that belongs to the message owning the fds.
 		if oobn > 0 && n > 0 {
 			files, ferr := parseSCMRights(oob[:oobn])
 			if ferr != nil {
@@ -210,7 +199,7 @@ func (c *Conn) ReadBytesWithFDs(ctx context.Context, delim byte) ([]byte, []*os.
 			}
 			if len(files) > 0 {
 				c.fdBatches = append(c.fdBatches, fdBatch{
-					startOffset: len(c.readBuf) + n - 1, // position of last byte from this recvmsg
+					startOffset: len(c.readBuf) + fdAnchor(n),
 					files:       files,
 				})
 			}
@@ -234,8 +223,27 @@ func (c *Conn) ReadBytesWithFDs(ctx context.Context, delim byte) ([]byte, []*os.
 	}
 }
 
+// fdAnchor returns the index, within the n payload bytes of an fd-bearing recvmsg,
+// of a byte that belongs to the message the fds were sent with. Kernels coalesce
+// stream data around fds differently:
+//
+//   - Linux can put the bytes of earlier fd-less messages in front of the
+//     fd-bearing one, but stops reading once it has attached fds. The last byte
+//     belongs to the owning message; the first may not.
+//   - Darwin starts a new recvmsg at the fd-bearing message, but can append the
+//     bytes of later fd-less messages to it. The first byte belongs to the owning
+//     message; the last may not.
+func fdAnchor(n int) int {
+	switch runtime.GOOS {
+	case "darwin", "ios":
+		return 0
+	default:
+		return n - 1
+	}
+}
+
 // popFDBatchesForMessage pops and returns all fds from batches whose startOffset is
-// less than msgEnd (i.e. their first byte fell within the message occupying [0, msgEnd)).
+// less than msgEnd (i.e. their anchor byte fell within the message occupying [0, msgEnd)).
 // Batches are consumed in FIFO order and their files concatenated.
 func (c *Conn) popFDBatchesForMessage(msgEnd int) []*os.File {
 	var files []*os.File

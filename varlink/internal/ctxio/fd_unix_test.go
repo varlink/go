@@ -249,9 +249,10 @@ func TestFDFramingCarryover(t *testing.T) {
 // contain the recvmsg's first byte).
 //
 // This is the exact case where keying the fd batch to the recvmsg's FIRST byte
-// is wrong: the kernel ends its receive loop right after attaching an skb's fds,
-// so the fd-bearing skb's bytes always end at the recvmsg's LAST byte, which is
-// the only anchor that reliably lands in the owning message.
+// is wrong on Linux: the kernel ends its receive loop right after attaching an
+// skb's fds, so the fd-bearing skb's bytes always end at the recvmsg's LAST byte.
+// Darwin never coalesces this way; see fdAnchor and
+// TestFDAttributionWithNeighbours for the opposite case.
 //
 // Strategy: raw socketpair, two separate WriteMsgUnix calls (msg1 without oob,
 // msg2 with oob), relying on the kernel coalescing them into one ReadMsgUnix.
@@ -509,6 +510,62 @@ func TestMixedReadPathsShareBuffer(t *testing.T) {
 		t.Fatalf("msg3 fd count: got %d, want 1", len(fds3))
 	}
 	assertFDContent(t, fds3[0], "third-fd")
+}
+
+// TestFDAttributionWithNeighbours verifies that fds stay with their own message
+// when fd-less messages surround it. All messages are queued before the first
+// read, so the kernel coalesces whatever it can: Linux merges the fd-bearing
+// message with the one before it, Darwin with the one after it.
+func TestFDAttributionWithNeighbours(t *testing.T) {
+	writer, readerRaw := makeUnixConnPair(t)
+	defer writer.Close()
+	reader := ctxio.NewConn(readerRaw)
+	defer reader.Close()
+
+	messages := []struct {
+		payload string
+		fdData  string // empty means no fd
+	}{
+		{payload: "before\x00"},
+		{payload: "owner\x00", fdData: "owner-fd"},
+		{payload: "after\x00"},
+	}
+
+	for _, m := range messages {
+		var oob []byte
+		if m.fdData != "" {
+			f := fdWithContent(t, m.fdData)
+			defer f.Close()
+			oob = syscall.UnixRights(int(f.Fd()))
+		}
+		if _, _, err := writer.WriteMsgUnix([]byte(m.payload), oob, nil); err != nil {
+			t.Fatalf("WriteMsgUnix %q: %v", m.payload, err)
+		}
+	}
+
+	for _, want := range messages {
+		got, fds, err := reader.ReadBytesWithFDs(context.Background(), 0)
+		if err != nil {
+			t.Fatalf("ReadBytesWithFDs: %v", err)
+		}
+		if string(got) != want.payload {
+			t.Fatalf("payload: got %q, want %q", got, want.payload)
+		}
+		wantFDs := 0
+		if want.fdData != "" {
+			wantFDs = 1
+		}
+		if len(fds) != wantFDs {
+			t.Errorf("message %q: got %d fds, want %d", got, len(fds), wantFDs)
+			for _, f := range fds {
+				f.Close()
+			}
+			continue
+		}
+		for _, f := range fds {
+			assertFDContent(t, f, want.fdData)
+		}
+	}
 }
 
 // TestFDRandomFragmentation stress-tests fd passing against arbitrary kernel
