@@ -39,6 +39,27 @@ func (e InvalidParameter) Error() string {
 	return "org.varlink.service.InvalidParameter"
 }
 
+// Client is denied access
+type PermissionDenied struct{}
+
+func (e PermissionDenied) Error() string {
+	return "org.varlink.service.PermissionDenied"
+}
+
+// Method is expected to be called with 'more' set to true, but wasn't
+type ExpectedMore struct{}
+
+func (e ExpectedMore) Error() string {
+	return "org.varlink.service.ExpectedMore"
+}
+
+// Method is expected to be called with 'upgrade' set to true, but wasn't
+type ExpectedUpgrade struct{}
+
+func (e ExpectedUpgrade) Error() string {
+	return "org.varlink.service.ExpectedUpgrade"
+}
+
 func doReplyError(ctx context.Context, c *Call, name string, parameters interface{}) error {
 	return c.sendMessage(ctx, &serviceReply{
 		Error:      name,
@@ -72,6 +93,24 @@ func (c *Call) ReplyInvalidParameter(ctx context.Context, parameter string) erro
 	var out InvalidParameter
 	out.Parameter = parameter
 	return doReplyError(ctx, c, "org.varlink.service.InvalidParameter", &out)
+}
+
+// ReplyPermissionDenied sends a org.varlink.service error reply to this method call
+func (c *Call) ReplyPermissionDenied(ctx context.Context) error {
+	var out PermissionDenied
+	return doReplyError(ctx, c, "org.varlink.service.PermissionDenied", &out)
+}
+
+// ReplyExpectedMore sends a org.varlink.service error reply to this method call
+func (c *Call) ReplyExpectedMore(ctx context.Context) error {
+	var out ExpectedMore
+	return doReplyError(ctx, c, "org.varlink.service.ExpectedMore", &out)
+}
+
+// ReplyExpectedUpgrade sends a org.varlink.service error reply to this method call
+func (c *Call) ReplyExpectedUpgrade(ctx context.Context) error {
+	var out ExpectedUpgrade
+	return doReplyError(ctx, c, "org.varlink.service.ExpectedUpgrade", &out)
 }
 
 func (c *Call) replyGetInfo(ctx context.Context, vendor string, product string, version string, url string, interfaces []string) error {
@@ -154,7 +193,16 @@ error MethodNotFound (method: string)
 error MethodNotImplemented (method: string)
 
 # One of the passed parameters is invalid.
-error InvalidParameter (parameter: string)`
+error InvalidParameter (parameter: string)
+
+# Client is denied access
+error PermissionDenied ()
+
+# Method is expected to be called with 'more' set to true, but wasn't
+error ExpectedMore ()
+
+# Method is expected to be called with 'upgrade' set to true, but wasn't
+error ExpectedUpgrade ()`
 }
 
 type orgvarlinkserviceInterface struct{}
